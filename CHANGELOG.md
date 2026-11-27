@@ -7,6 +7,39 @@ Notable changes, newest first. Versions follow [semantic versioning]; until
 
 ## Unreleased
 
+## 0.1.5 — 2026-11-27
+
+### Fixed
+
+- **Cross-device and folder-merge moves no longer delete skipped files or
+  mislead Undo.** When a move falls back from `rename` to entry-by-entry copy,
+  files skipped on collision stay where they were, and moved files are recorded
+  as `Move` rather than `Copy` so Undo moves them back instead of removing the
+  only copy.
+- **Windows elevated root shell quoting.** `root_shell()` now passes a
+  base64-encoded inner command with a single-quoted path instead of unquoted
+  text inside `-Command`.
+- **Private scratch directories.** Shell hooks, archive member extraction cache
+  in `lostc-gui`, and external thumbnailer scratch directories are created with
+  `tempfile` (`0o700`, `O_EXCL`) and cleaned up on drop; external thumbnailers
+  now time out after 5 seconds instead of hanging the preview worker.
+- **Archive safety and detection.** `archive::normalise` strips Windows drive
+  prefixes, `extract_one` writes atomically via a temporary file beside the
+  target, and LHA sniffing matches full 5-byte method signatures instead of
+  2-byte `-l`.
+- **Trash, find, diff, rename, and FFI.** Fixed UTF-8 percent-decoding and
+  token path-traversal validation in Linux trash; improved macOS trash error
+  messages; skipped non-regular files (FIFOs) in `find::walk` and stopped
+  sibling traversal at `MAX_HITS`; bounded Myers diff memory (`MAX_EDITS` and
+  active diagonal slicing); fixed UTF-8 char-boundary slicing panics in
+  case-insensitive `rename::replace_all` and TUI hex colour parsing; tagged
+  `rcmd_write_text` encoding-loss refusals with `would_lose: true` and capped
+  `rcmd_markdown_read` reads before loading the whole file.
+- **Packaging and tests.** Aligned `lost-commander-core` workspace dependency
+  version, updated MSRV to Rust 1.86, fixed macOS test assumptions across all
+  four crates, cleared clippy warnings, and added a cross-platform GitHub
+  Actions CI workflow.
+
 ## 0.1.4 — 2026-11-11
 
 ### Added

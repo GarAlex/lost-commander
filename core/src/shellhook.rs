@@ -328,10 +328,8 @@ fn cwd_from_url(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file://")?;
     // The host runs to the first slash and is not interesting: a shell on
     // another machine is not one whose directories this program can list.
-    let path = match rest.find('/') {
-        Some(at) => &rest[at..],
-        None => return None,
-    };
+    let at = rest.find('/')?;
+    let path = &rest[at..];
     let decoded = percent_decode(path);
     if decoded.is_empty() {
         return None;

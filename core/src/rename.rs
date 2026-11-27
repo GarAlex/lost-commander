@@ -311,10 +311,8 @@ pub fn slice(text: &str, spec: &str) -> Option<String> {
 /// What one placeholder expands to, or `None` if it is not one.
 fn placeholder(body: &str, source: &Source, index: usize) -> Option<String> {
     let (base, extension) = split_name(&source.name);
-    let (letter, spec) = match body.chars().next() {
-        Some(c) => (c, &body[c.len_utf8()..]),
-        None => return None,
-    };
+    let letter = body.chars().next()?;
+    let spec = &body[letter.len_utf8()..];
     match letter {
         'N' => slice(base, spec),
         'E' => slice(extension, spec),

@@ -11,7 +11,6 @@ rust-version.workspace = true
 # tarball. The duplicates are on purpose - do not tidy them away.
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords = ["filesystem", "file-manager", "norton-commander", "tui", "archive"]
 categories = ["filesystem", "command-line-utilities"]
 

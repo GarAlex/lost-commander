@@ -10,7 +10,6 @@ rust-version.workspace = true
 # tarball. The duplicates are on purpose - do not tidy them away.
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords = ["ffi", "file-manager", "bindings", "c-api"]
 categories = ["api-bindings", "filesystem"]
 
