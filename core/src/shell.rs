@@ -476,13 +476,59 @@ pub fn expand_env(raw: &str) -> String {
     out
 }
 
+/// Substitute `%NAME%` from the environment, as cmd and Explorer's address
+/// bar do.
+///
+/// Unlike `$NAME`, a name that is not set is left as it was typed, percent
+/// signs and all - which is also what cmd does, and keeps a folder that
+/// really is called `%x%` reachable.
+pub fn expand_percent(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open) = rest.find('%') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('%') {
+            Some(close) if close > 0 => {
+                let name = &after[..close];
+                match std::env::var(name) {
+                    Ok(value) if !name.contains(['\\', '/']) => {
+                        out.push_str(&value);
+                        rest = &after[close + 1..];
+                    }
+                    _ => {
+                        // Not a variable: keep the first percent sign and
+                        // look again from the second, which may open one.
+                        out.push('%');
+                        rest = after;
+                    }
+                }
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Resolve a `cd` target against the directory the panel is showing.
 pub fn resolve_cd(target: &Intercepted, cwd: &Path) -> Option<PathBuf> {
     match target {
         Intercepted::ChangeToHome => dirs::home_dir(),
         Intercepted::ChangeTo(raw) => {
             let raw = &expand_env(raw);
-            let expanded = if let Some(rest) = raw.strip_prefix("~/") {
+            // On Windows, %TEMP% and %USERPROFILE% too: it is what a path is
+            // typed with there, in Explorer's address bar and in cmd, and
+            // without it "%TEMP%" was taken for a folder of that name.
+            #[cfg(windows)]
+            let raw = &expand_percent(raw);
+            let home_relative = raw
+                .strip_prefix("~/")
+                .or_else(|| if cfg!(windows) { raw.strip_prefix("~\\") } else { None });
+            let expanded = if let Some(rest) = home_relative {
                 dirs::home_dir()?.join(rest)
             } else {
                 let candidate = PathBuf::from(raw);
@@ -889,6 +935,40 @@ mod tests {
         assert_eq!(expand_env("100$"), "100$");
 
         std::env::remove_var("RCMD_X");
+    }
+
+    #[test]
+    fn percent_names_expand_and_strangers_stay_as_typed() {
+        std::env::set_var("RCMD_PCT", "value");
+
+        assert_eq!(expand_percent(r"%RCMD_PCT%\tail"), r"value\tail");
+        assert_eq!(expand_percent(r"a\%RCMD_PCT%%RCMD_PCT%"), r"a\valuevalue");
+        // Unset: left alone, percent signs and all, as cmd leaves it.
+        assert_eq!(expand_percent(r"%RCMD_UNSET_PCT%\x"), r"%RCMD_UNSET_PCT%\x");
+        // A stray percent does not swallow the variable after it.
+        assert_eq!(expand_percent(r"50% off %RCMD_PCT%"), "50% off value");
+        assert_eq!(expand_percent("100%"), "100%");
+        assert_eq!(expand_percent("%%"), "%%");
+
+        std::env::remove_var("RCMD_PCT");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_typed_with_percent_names_or_tilde_backslash_goes_there() {
+        std::env::set_var("RCMD_PCT_DIR", r"C:\Somewhere");
+        let cwd = Path::new(r"C:\Windows");
+
+        assert_eq!(
+            resolve_cd(&Intercepted::ChangeTo(r"%RCMD_PCT_DIR%\inner".into()), cwd),
+            Some(PathBuf::from(r"C:\Somewhere\inner"))
+        );
+        assert_eq!(
+            resolve_cd(&Intercepted::ChangeTo(r"~\Documents".into()), cwd),
+            Some(dirs::home_dir().unwrap().join("Documents"))
+        );
+
+        std::env::remove_var("RCMD_PCT_DIR");
     }
 
     #[test]
