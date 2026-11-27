@@ -1126,6 +1126,13 @@ struct SettingsDto {
     tree_split: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     column_width: Option<f32>,
+    /// Whether the window was left in focus mode: the shell and the places
+    /// column folded to their handles. In the settings since the egui
+    /// front-end had it, and not across this boundary - so the native
+    /// front-ends kept their own copies, and the same reader on the same
+    /// machine found one window remembered and the other did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    focus_mode: Option<bool>,
     /// A scheme that is nobody's preset, as role to `#rrggbb`.
     ///
     /// The engine keeps this as a table it never reads, so that a front-end
@@ -1159,6 +1166,7 @@ pub extern "C" fn rcmd_settings_read() -> *mut c_char {
             shell_height: settings.shell_height,
             tree_split: settings.tree_split,
             column_width: settings.column_width,
+            focus_mode: settings.focus_mode,
             palette,
         })
     })
@@ -1207,6 +1215,9 @@ pub unsafe extern "C" fn rcmd_settings_save(json: *const c_char) -> *mut c_char 
         }
         if let Some(width) = asked.column_width {
             settings.column_width = Some(width.max(0.0));
+        }
+        if let Some(focus) = asked.focus_mode {
+            settings.focus_mode = Some(focus);
         }
         if let Some(palette) = asked.palette {
             // An empty table means "there is no custom scheme any more",
@@ -7084,6 +7095,18 @@ mod tests {
         // FFI does not know about included.
         let toml = std::fs::read_to_string(&file).unwrap();
         assert!(toml.contains("theme"), "{toml}");
+
+        // Focus mode crosses, under the key the egui front-end reads, so a
+        // reader who left one window in it finds the other one there too.
+        assert!(read.get("focus_mode").map_or(true, |v| v.is_null()), "absent means no");
+        let focus = c(r#"{"focus_mode":true}"#);
+        let reply = reply_of(unsafe { rcmd_settings_save(focus.as_ptr()) });
+        assert_eq!(reply["ok"], true, "{reply:?}");
+        let read = reply_of(rcmd_settings_read());
+        assert_eq!(read["focus_mode"], true);
+        assert_eq!(read["theme"], "dark", "saving focus left the theme alone");
+        let toml = std::fs::read_to_string(&file).unwrap();
+        assert!(toml.contains("focus_mode = true"), "{toml}");
 
         std::env::remove_var("RCMD_SETTINGS_PATH");
     }
