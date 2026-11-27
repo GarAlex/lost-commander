@@ -105,7 +105,7 @@ agreeing, or a software centre shows an entry with no icon.
 
 ## Building
 
-Needs a Rust toolchain (1.74 or newer). Nothing else on Windows or macOS; on
+Needs a Rust toolchain (1.86 or newer). Nothing else on Windows or macOS; on
 Linux the graphical front-end needs the usual X11 development packages that
 any windowed Rust program does.
 

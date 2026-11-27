@@ -359,7 +359,7 @@ pub fn load_mac_applications(dirs: &[PathBuf]) -> Vec<Application> {
             });
         }
     }
-    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    found.sort_by_key(|a| a.name.to_lowercase());
     found.dedup_by(|a, b| a.name == b.name);
     found
 }

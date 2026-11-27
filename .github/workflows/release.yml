@@ -56,8 +56,11 @@ jobs:
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libwayland-dev libxkbcommon-dev pkg-config
 
+      - name: Test
+        run: cargo test --workspace
+
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }} -p lost-commander-tui -p lost-commander-egui
+        run: cargo build --release --target ${{ matrix.target }} -p lost-commander-tui -p lost-commander-egui -p lost-commander-ffi
 
       # Everything a package needs travels with the binaries: the man pages,
       # the completions, the desktop entry, the metainfo and the icon. A
@@ -132,8 +135,8 @@ jobs:
           is the packaged one and carries its whole runtime. The archive here is
           for people who would rather not have a store.
 
-          **macOS** — these are the two Rust front-ends. The native Mac app is a
-          separate build and is not here yet.
+          **macOS** — the native Mac app is on the [Mac App Store](https://apps.apple.com/app/lost-commander/id6800191837);
+          these archives carry the two Rust front-ends (`lostc` and `lostc-gui`).
 
           Check a download against `SHA256SUMS` before running it.
           EOF

@@ -185,11 +185,19 @@ pub fn root_shell(platform: Platform, cwd: &Path) -> Elevation {
     let target = cwd.display().to_string();
     match platform {
         // `-NoExit` so the window stays after the command, and UAC gives it a
-        // console of its own - an elevated process cannot inherit ours.
-        Platform::Windows => Elevation::Command(powershell_command(&format!(
-            "Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit','-Command','Set-Location -LiteralPath {}') -Verb RunAs",
-            target.replace('\'', "''")
-        ))),
+        // console of its own - an elevated process cannot inherit ours. The
+        // inner command is base64-encoded too so spaces, quotes, `$`, or `;`
+        // in `cwd` can never break out of `Set-Location` inside the elevated
+        // PowerShell process.
+        Platform::Windows => {
+            let inner = base64_utf16(&format!(
+                "Set-Location -LiteralPath {}",
+                powershell_quote(&target)
+            ));
+            Elevation::Command(powershell_command(&format!(
+                "Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit','-EncodedCommand','{inner}') -Verb RunAs"
+            )))
+        }
         // `-i` for a login shell, so root's own PATH and profile apply rather
         // than a half-inherited version of the user's.
         _ => Elevation::Shell(format!("cd {} && sudo -i", quote(&target, platform))),
@@ -483,15 +491,23 @@ mod tests {
         assert!(line.contains("cd /etc/apt"), "{line}");
         assert!(line.contains("sudo -i"), "{line}");
 
-        let Elevation::Command(elevated) = root_shell(Platform::Windows, Path::new(r"C:\Windows"))
+        let Elevation::Command(elevated) =
+            root_shell(Platform::Windows, Path::new(r"C:\Program Files; whoami"))
         else {
             panic!("expected a command")
         };
         let script = decode(elevated.args.last().unwrap());
         assert!(script.contains("-Verb RunAs"), "{script}");
-        assert!(
-            script.contains(r"Set-Location -LiteralPath C:\Windows"),
-            "{script}"
+        assert!(script.contains("-EncodedCommand"), "{script}");
+        let encoded = script
+            .split("'-EncodedCommand','")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+            .expect("inner encoded command");
+        let inner = decode(encoded);
+        assert_eq!(
+            inner,
+            r"Set-Location -LiteralPath 'C:\Program Files; whoami'"
         );
     }
 

@@ -258,7 +258,7 @@ impl Location {
         let path = if self.path.is_empty() {
             String::new()
         } else {
-            let parts: Vec<String> = self.path.split('/').map(|p| encoded(p)).collect();
+            let parts: Vec<String> = self.path.split('/').map(encoded).collect();
             format!("/{}", parts.join("/"))
         };
         format!(

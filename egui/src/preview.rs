@@ -223,51 +223,58 @@ fn system_thumbnail(path: &Path) -> Loaded {
 
 /// The half that can be pointed at a thumbnailer of the test's choosing.
 fn run_thumbnailer(path: &Path, platform: Platform, thumbnailers: &[Thumbnailer]) -> Loaded {
-    let Ok(scratch) = tempdir() else {
+    let Ok(scratch) = tempfile::Builder::new().prefix("lostc-preview-").tempdir() else {
         return Loaded::Nothing("no preview available");
     };
     let Some(command) = preview::thumbnail_command(
         platform,
         thumbnailers,
         path,
-        &scratch,
+        scratch.path(),
         THUMBNAIL_SIZE,
         &preview::on_disk,
     ) else {
-        let _ = std::fs::remove_dir_all(&scratch);
         return Loaded::Nothing("no preview available");
     };
 
-    let ran = std::process::Command::new(&command.program)
+    let mut child = match std::process::Command::new(&command.program)
         .args(&command.args)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
-
-    let loaded = match ran {
-        Ok(status) if status.success() => match std::fs::read(&command.output) {
-            Ok(bytes) => decode(&bytes, true).unwrap_or(Loaded::Nothing("no preview available")),
-            Err(_) => Loaded::Nothing("no preview available"),
-        },
+        .spawn()
+    {
+        Ok(child) => child,
         // A missing thumbnailer binary is the ordinary case on a machine that
         // has none, not something to report as a failure.
-        _ => Loaded::Nothing("no preview available"),
+        Err(_) => return Loaded::Nothing("no preview available"),
     };
 
-    let _ = std::fs::remove_dir_all(&scratch);
-    loaded
-}
+    // Bound external thumbnailers (e.g. macOS `qlmanage`) so a stalled helper
+    // cannot hang the preview worker forever.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let succeeded = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
 
-/// A scratch directory for a thumbnailer to write into.
-fn tempdir() -> std::io::Result<PathBuf> {
-    let base = std::env::temp_dir().join("lostc-preview");
-    std::fs::create_dir_all(&base)?;
-    // The process id and a counter keep two panels from colliding.
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = base.join(format!("{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    if succeeded {
+        match std::fs::read(&command.output) {
+            Ok(bytes) => decode(&bytes, true).unwrap_or(Loaded::Nothing("no preview available")),
+            Err(_) => Loaded::Nothing("no preview available"),
+        }
+    } else {
+        Loaded::Nothing("no preview available")
+    }
 }
 
 /// How the preview is being looked at.

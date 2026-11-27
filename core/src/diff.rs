@@ -36,7 +36,7 @@ const SNIFF: usize = 4_096;
 /// two files that have almost nothing in common - where an alignment would be
 /// meaningless anyway, and showing them side by side unaligned is both honest
 /// and what the eye wants.
-pub const MAX_EDITS: usize = 100_000;
+pub const MAX_EDITS: usize = 4_000;
 
 /// One line of the two-column view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +137,11 @@ fn script(left: &[&str], right: &[&str], max_edits: usize) -> Option<Vec<Edit>> 
     let mut trace: Vec<Vec<isize>> = Vec::new();
 
     for d in 0..=max as isize {
-        trace.push(v.clone());
+        // Store only the active diagonal window `[-(d+1) ..= (d+1)]` so memory
+        // stays O(D^2) on the actual edit distance rather than O(D * max_edits).
+        let lo = (offset - d - 1) as usize;
+        let hi = (offset + d + 1) as usize;
+        trace.push(v[lo..=hi].to_vec());
         let mut k = -d;
         while k <= d {
             let at = (k + offset) as usize;
@@ -153,7 +157,7 @@ fn script(left: &[&str], right: &[&str], max_edits: usize) -> Option<Vec<Edit>> 
             }
             v[at] = x;
             if x as usize >= n && y as usize >= m {
-                return Some(walk_back(&trace, n, m, offset));
+                return Some(walk_back(&trace, n, m));
             }
             k += 2;
         }
@@ -162,17 +166,18 @@ fn script(left: &[&str], right: &[&str], max_edits: usize) -> Option<Vec<Edit>> 
 }
 
 /// Turn the trace into the script, read backwards from the far corner.
-fn walk_back(trace: &[Vec<isize>], n: usize, m: usize, offset: isize) -> Vec<Edit> {
+fn walk_back(trace: &[Vec<isize>], n: usize, m: usize) -> Vec<Edit> {
     let mut out = Vec::new();
     let (mut x, mut y) = (n as isize, m as isize);
 
     for (d, v) in trace.iter().enumerate().rev() {
         let d = d as isize;
+        let local_offset = d + 1;
         let k = x - y;
-        let at = (k + offset) as usize;
+        let at = (k + local_offset) as usize;
         let down = k == -d || (k != d && v[at - 1] < v[at + 1]);
         let previous_k = if down { k + 1 } else { k - 1 };
-        let previous_x = v[(previous_k + offset) as usize];
+        let previous_x = v[(previous_k + local_offset) as usize];
         let previous_y = previous_x - previous_k;
 
         while x > previous_x && y > previous_y {

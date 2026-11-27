@@ -678,7 +678,7 @@ mod plain_tests {
         let header = lines.iter().position(|l| l.starts_with("name")).unwrap();
         let a = &lines[header + 2];
         let b = &lines[header + 3];
-        assert_eq!(a.find("12"), b.find('9').map(|i| i).or(a.find("12")),);
+        assert_eq!(a.find("12"), b.find('9').or(a.find("12")),);
         // Columns line up: "size" starts where "12" and "9" start.
         let column = lines[header].find("size").unwrap();
         assert_eq!(a.rfind("12").unwrap(), column);

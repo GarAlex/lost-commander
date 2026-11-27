@@ -121,7 +121,7 @@ pub fn rows_of(screen: &vt100::Screen) -> Vec<Row> {
                 continue;
             }
             let (fg, bg) = (colour(fg), colour(bg));
-            let letter: &str = if blank { " " } else { &contents };
+            let letter: &str = if blank { " " } else { contents };
 
             // Joined onto the run before it only when it is adjacent *and*
             // identical. Adjacency matters because skipped blanks leave gaps,

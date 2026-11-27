@@ -3804,26 +3804,24 @@ impl App {
                     };
                 }
             }
-            KeyCode::Char('d') | KeyCode::Delete => {
-                if count > 0 {
-                    match tab_value {
-                        ConnTab::Saved => self.remove_bookmark(cursor_value),
-                        ConnTab::Recent => {
-                            self.bookmarks.remove_recent(cursor_value);
-                        }
-                        // A drive is not ours to forget.
-                        ConnTab::System => {}
+            KeyCode::Char('d') | KeyCode::Delete if count > 0 => {
+                match tab_value {
+                    ConnTab::Saved => self.remove_bookmark(cursor_value),
+                    ConnTab::Recent => {
+                        self.bookmarks.remove_recent(cursor_value);
                     }
-                    let remaining = match tab_value {
-                        ConnTab::Saved => self.bookmarks.len(),
-                        ConnTab::Recent => self.bookmarks.recent.len(),
-                        ConnTab::System => self.system_places.len(),
-                    };
-                    self.mode = Mode::Connections {
-                        tab: tab_value,
-                        cursor: cursor_value.min(remaining.saturating_sub(1)),
-                    };
+                    // A drive is not ours to forget.
+                    ConnTab::System => {}
                 }
+                let remaining = match tab_value {
+                    ConnTab::Saved => self.bookmarks.len(),
+                    ConnTab::Recent => self.bookmarks.recent.len(),
+                    ConnTab::System => self.system_places.len(),
+                };
+                self.mode = Mode::Connections {
+                    tab: tab_value,
+                    cursor: cursor_value.min(remaining.saturating_sub(1)),
+                };
             }
             _ => {}
         }
@@ -4550,7 +4548,12 @@ mod tests {
         app.on_key(key(KeyCode::Enter));
         let started = started.lock().unwrap();
         assert_eq!(started.len(), 1);
-        assert_eq!(started[0].program, "gedit");
+        if cfg!(target_os = "macos") {
+            assert_eq!(started[0].program, "open");
+            assert!(started[0].args.contains(&"gedit %U".to_string()));
+        } else {
+            assert_eq!(started[0].program, "gedit");
+        }
         assert!(app.mode.is_normal());
     }
 

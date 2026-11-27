@@ -825,7 +825,13 @@ pub unsafe extern "C" fn rcmd_write_text(
         if let Some(complaint) = &complaint {
             if allow_loss == 0 {
                 // Nothing is written. The file on disk is still the good one.
-                return failed(complaint);
+                // Tagged with `would_lose` so front-ends do not mistake a
+                // filesystem error (permission denied, disk full) for an
+                // encoding-loss refusal.
+                return replied(&serde_json::json!({
+                    "error": complaint,
+                    "would_lose": true,
+                }));
             }
         }
 
@@ -1052,9 +1058,9 @@ pub unsafe extern "C" fn rcmd_hex_write(
 /// What the desktop would run to open a path.
 ///
 /// The command, not the running of it. Starting a process is the front-end's
-/// - it is the one that knows whether it may, and on Windows it wants
-/// ShellExecute rather than a bare spawn so that the file's own registered
-/// handler applies and Mark-of-the-Web still meets SmartScreen.
+/// responsibility - it is the one that knows whether it may, and on Windows
+/// it wants ShellExecute rather than a bare spawn so that the file's own
+/// registered handler applies and Mark-of-the-Web still meets SmartScreen.
 ///
 /// `runs_code` says whether opening this would amount to executing it. On
 /// Windows that is the platform's business and the answer is only worth
@@ -1267,7 +1273,13 @@ pub unsafe extern "C" fn rcmd_markdown_read(path: *const c_char, max_bytes: u64)
         let size = std::fs::metadata(&path)
             .map(|facts| facts.len())
             .unwrap_or(0);
-        let text = match std::fs::read(&path) {
+        let cap = max_bytes.min(usize::MAX as u64) as usize;
+        let text = match std::fs::File::open(&path).and_then(|file| {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            file.take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
+            Ok(buf)
+        }) {
             Ok(bytes) => bytes,
             Err(e) => {
                 return replied(&MarkdownDoc {
@@ -1281,7 +1293,6 @@ pub unsafe extern "C" fn rcmd_markdown_read(path: *const c_char, max_bytes: u64)
 
         // Cut on a character boundary, not a byte: a document sliced through
         // the middle of a multi-byte character would not be text at all.
-        let cap = max_bytes.min(usize::MAX as u64) as usize;
         let truncated = text.len() > cap;
         let text = match truncated {
             false => text,
@@ -1874,10 +1885,6 @@ pub unsafe extern "C" fn rcmd_term_scroll(
     })
 }
 
-/// Tell the shell the window changed shape.
-///
-/// # Safety
-/// `term` must be a live handle.
 /// Wipe the screen and the scrollback, and ask for a fresh prompt.
 ///
 /// The wipe is fed to the emulator; the bare Enter afterwards brings the
@@ -1897,6 +1904,10 @@ pub unsafe extern "C" fn rcmd_term_clean(term: *mut RcmdTerm) -> *mut c_char {
     })
 }
 
+/// Tell the shell the window changed shape.
+///
+/// # Safety
+/// `term` must be a live handle from `rcmd_term_open`.
 #[no_mangle]
 pub unsafe extern "C" fn rcmd_term_resize(
     term: *mut RcmdTerm,
@@ -4273,7 +4284,7 @@ pub extern "C" fn rcmd_undo_plan() -> *mut c_char {
                 plan: None,
             });
         };
-        let answer = book.with_records(journal::Stream::Files, |records| undo::plan(records));
+        let answer = book.with_records(journal::Stream::Files, undo::plan);
         let reply = match answer {
             Undoable::Nothing => UndoReply {
                 nothing: true,
@@ -4766,7 +4777,8 @@ mod tests {
             Some(dir.path().join("sub").display().to_string().as_str())
         );
         // Absolute is left alone.
-        assert_eq!(resolve(r"C:\Windows")["path"], r"C:\Windows");
+        let abs = if cfg!(windows) { r"C:\Windows" } else { "/tmp" };
+        assert_eq!(resolve(abs)["path"], abs);
         // Home, both ways of asking for it.
         let home = dirs::home_dir().unwrap().display().to_string();
         assert_eq!(resolve("~")["path"], home);
@@ -4781,7 +4793,8 @@ mod tests {
             "one above where the pane is standing"
         );
         // Two of them fold twice.
-        let twice = resolve(r"..\..")["path"].as_str().unwrap().to_string();
+        let two_up = if cfg!(windows) { r"..\.." } else { "../.." };
+        let twice = resolve(two_up)["path"].as_str().unwrap().to_string();
         assert_eq!(
             twice,
             dir.path()
@@ -4799,11 +4812,18 @@ mod tests {
         // Nothing to fold into: dropping the ".." would quietly change which
         // directory was meant, so it stays.
         assert_eq!(tidied(Path::new("..")), PathBuf::from(".."));
-        assert_eq!(tidied(Path::new(r"..\..")), PathBuf::from(r"..\.."));
+        assert_eq!(
+            tidied(&Path::new("..").join("..")),
+            Path::new("..").join("..")
+        );
         // A "." carries no meaning of its own and goes.
-        assert_eq!(tidied(Path::new(r"a\.\b")), PathBuf::from(r"a\b"));
+        assert_eq!(
+            tidied(&Path::new("a").join(".").join("b")),
+            Path::new("a").join("b")
+        );
         // And the root is not something ".." can climb past.
-        assert_eq!(tidied(Path::new(r"C:\..")), PathBuf::from(r"C:\"));
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        assert_eq!(tidied(&Path::new(root).join("..")), PathBuf::from(root));
     }
 
     #[test]
@@ -5947,7 +5967,7 @@ mod tests {
 
     #[test]
     fn tabs_that_would_read_the_same_take_their_parent_with_them() {
-        let paths = c(r#"["C:\\work\\alpha\\src","C:\\work\\beta\\src","C:\\work\\notes"]"#);
+        let paths = c(r#"["/work/alpha/src","/work/beta/src","/work/notes"]"#);
         let reply = reply_of(unsafe { rcmd_tab_titles(paths.as_ptr()) });
         let titles: Vec<&str> = reply["titles"]
             .as_array()
@@ -5964,7 +5984,7 @@ mod tests {
     fn two_tabs_on_the_same_directory_stay_short() {
         // The rule worth crossing rather than guessing at: no amount of path
         // tells these apart, so the long form would only be noise.
-        let paths = c(r#"["C:\\work\\src","C:\\work\\src"]"#);
+        let paths = c(r#"["/work/src","/work/src"]"#);
         let reply = reply_of(unsafe { rcmd_tab_titles(paths.as_ptr()) });
         assert_eq!(
             reply["titles"].as_array().unwrap(),
@@ -5987,9 +6007,9 @@ mod tests {
     fn a_place_says_whether_it_has_to_be_connected_first() {
         // The flag the sidebar needs in order to show a saved share without
         // pretending it can open it like a folder.
-        let here = Place::from(&netloc::Location::local(r"C:\Users\me\code"));
+        let here = Place::from(&netloc::Location::local("/Users/me/code"));
         assert!(!here.network);
-        assert_eq!(here.path, r"C:\Users\me\code");
+        assert_eq!(here.path, "/Users/me/code");
         assert_eq!(
             here.name, "code",
             "named after the leaf, not the whole path"
@@ -6394,7 +6414,8 @@ mod tests {
         std::env::set_var("RCMD_BOOKMARKS_PATH", &marks);
         std::env::set_var("RCMD_RECENT_PATH", &recents);
 
-        let visited = c(r"C:\src\somewhere");
+        let target = dir.path().join("somewhere").display().to_string();
+        let visited = c(&target);
         let reply = reply_of(unsafe { rcmd_place_add(visited.as_ptr(), 0) });
         assert!(reply["error"].is_null(), "{reply:?}");
         assert!(recents.exists(), "a visit is written where visits live");
@@ -6403,7 +6424,7 @@ mod tests {
         let reply = reply_of(rcmd_places());
         let recent = reply["recent"].as_array().unwrap();
         assert_eq!(recent.len(), 1, "{reply:?}");
-        assert_eq!(recent[0]["path"], r"C:\src\somewhere");
+        assert_eq!(recent[0]["path"], target);
 
         // And forgetting it writes the same file, or the row comes back.
         let name = c("somewhere");

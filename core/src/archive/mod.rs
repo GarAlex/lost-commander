@@ -234,12 +234,23 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "lha",
         extensions: &[".lha", ".lzh", ".lzs"],
-        // The header's own marker, five bytes in: "-lh0-" through "-lh7-",
-        // "-lz4-" and friends. Only the fixed part is matched.
-        magic: &[Magic {
-            at: 2,
-            bytes: b"-l",
-        }],
+        // The header's own 5-byte method marker at offset 2 (`-lh0-`..`-lh7-`,
+        // `-lhd-`, `-lzs-`, `-lz4-`, `-lz5-`). Matching all 5 bytes avoids
+        // mistaking plain text starting with e.g. `a -l` for an LHA archive.
+        magic: &[
+            Magic { at: 2, bytes: b"-lh0-" },
+            Magic { at: 2, bytes: b"-lh1-" },
+            Magic { at: 2, bytes: b"-lh2-" },
+            Magic { at: 2, bytes: b"-lh3-" },
+            Magic { at: 2, bytes: b"-lh4-" },
+            Magic { at: 2, bytes: b"-lh5-" },
+            Magic { at: 2, bytes: b"-lh6-" },
+            Magic { at: 2, bytes: b"-lh7-" },
+            Magic { at: 2, bytes: b"-lhd-" },
+            Magic { at: 2, bytes: b"-lzs-" },
+            Magic { at: 2, bytes: b"-lz4-" },
+            Magic { at: 2, bytes: b"-lz5-" },
+        ],
         reader: || Box::new(lha::Lha),
     },
 ];
@@ -362,8 +373,16 @@ pub fn normalise(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for part in path.replace('\\', "/").split('/') {
         // `.` is noise and `..` in an archive is either a mistake or an
-        // attack; neither belongs in a path shown to anybody.
+        // attack; a Windows drive prefix (`C:`) would discard the destination
+        // on `Path::join`. None of them belong in a relative member path.
         if part.is_empty() || part == "." || part == ".." {
+            continue;
+        }
+        if out.is_empty()
+            && part.len() == 2
+            && part.as_bytes()[0].is_ascii_alphabetic()
+            && part.as_bytes()[1] == b':'
+        {
             continue;
         }
         if !out.is_empty() {
@@ -667,6 +686,7 @@ mod against_real_archives {
         let status = Command::new("sh")
             .arg("-c")
             .arg(line)
+            .env("COPYFILE_DISABLE", "1")
             .current_dir(cwd)
             .status();
         matches!(status, Ok(s) if s.success()) && into.exists()
@@ -808,6 +828,13 @@ mod against_real_archives {
         assert!(identify(&plain).is_none());
         assert!(!is_archive(&plain));
         assert!(list(&plain).is_err());
+        // Plain text containing "-l" at byte offset 2 must not spoof LHA magic.
+        let text_dash_l = dir.path().join("flags.txt");
+        std::fs::write(&text_dash_l, "a -l flag in a note\n").unwrap();
+        assert!(identify(&text_dash_l).is_none());
+        // Windows drive prefixes are stripped by normalise.
+        assert_eq!(normalise(r"C:\Windows\evil.dll"), "Windows/evil.dll");
+        assert_eq!(normalise("C:/foo/../bar.txt"), "foo/bar.txt");
 
         // Nor is a directory, however it is named.
         let named = dir.path().join("assets.zip");

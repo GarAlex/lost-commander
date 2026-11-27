@@ -510,12 +510,25 @@ fn extract_one(
     sink: &mut dyn Sink,
 ) -> std::io::Result<()> {
     sink.item_started(member);
+    let clean_member = crate::archive::normalise(member);
+    let clean_from = crate::archive::normalise(from);
+    let rel = landing(&clean_member, &clean_from);
+    if rel.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "archive member has an empty path",
+        ));
+    }
     let bytes = crate::archive::read_with(archive, member, password)?;
-    let into = destination.join(landing(member, from));
+    let into = destination.join(&rel);
     if let Some(parent) = into.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&into, &bytes)?;
+    let beside = partial_beside(&into);
+    if let Err(e) = std::fs::write(&beside, &bytes).and_then(|()| std::fs::rename(&beside, &into)) {
+        let _ = std::fs::remove_file(&beside);
+        return Err(e);
+    }
     sink.bytes_copied(bytes.len() as u64);
     sink.happened(
         journal::Event::new(
@@ -825,6 +838,15 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// visible under its name. The cost is one temporary name in the target
 /// directory, cleaned up on every path out of here.
 fn copy_file(source: &Path, target: &Path, sink: &mut dyn Sink) -> io::Result<()> {
+    copy_file_as(source, target, sink, journal::Kind::Copy)
+}
+
+fn copy_file_as(
+    source: &Path,
+    target: &Path,
+    sink: &mut dyn Sink,
+    kind: journal::Kind,
+) -> io::Result<()> {
     // Asked before anything is opened, because opening is already too late.
     // A fifo, a socket or a character device blocks on open or on the first
     // read and never returns anything: the job stops on that file, the bar
@@ -871,7 +893,7 @@ fn copy_file(source: &Path, target: &Path, sink: &mut dyn Sink) -> io::Result<()
                     return Err(e);
                 }
                 sink.happened(
-                    journal::Event::new(journal::Kind::Copy, source)
+                    journal::Event::new(kind, source)
                         .to(target)
                         .note(crate::entry::human_size(about.len())),
                 );
@@ -880,14 +902,24 @@ fn copy_file(source: &Path, target: &Path, sink: &mut dyn Sink) -> io::Result<()
         }
     }
 
-    copy_file_by_bytes(source, target, sink)
+    copy_file_by_bytes_as(source, target, sink, kind)
 }
 
 /// The byte-at-a-time copy: every platform's fallback, and the only road
 /// where cancel and a filling disk can land *mid-file* - which is why the
 /// tests that pin those behaviours call this directly. A clone has no
 /// middle.
+#[cfg_attr(not(test), allow(dead_code))]
 fn copy_file_by_bytes(source: &Path, target: &Path, sink: &mut dyn Sink) -> io::Result<()> {
+    copy_file_by_bytes_as(source, target, sink, journal::Kind::Copy)
+}
+
+fn copy_file_by_bytes_as(
+    source: &Path,
+    target: &Path,
+    sink: &mut dyn Sink,
+    kind: journal::Kind,
+) -> io::Result<()> {
     let about = fs::metadata(source)?;
     let mut reader = fs::File::open(source)?;
     let beside = partial_beside(target);
@@ -945,7 +977,7 @@ fn copy_file_by_bytes(source: &Path, target: &Path, sink: &mut dyn Sink) -> io::
     // the bytes are on disk, and every path that copies a file comes through
     // it - the plain copy, the cross-filesystem move, and the synchronize.
     sink.happened(
-        journal::Event::new(journal::Kind::Copy, source)
+        journal::Event::new(kind, source)
             .to(target)
             .note(crate::entry::human_size(about.len())),
     );
@@ -1091,12 +1123,62 @@ fn move_into(
         return Ok(());
     }
 
-    // Across filesystems rename fails with EXDEV; fall back to copy + delete.
-    copy_tree(source, &target, sink, conflicts)?;
+    // Across filesystems rename fails with EXDEV (and merging a folder onto
+    // an existing folder fails with ENOTEMPTY/EEXIST); move entry by entry so
+    // skipped files are never removed and each moved file is journaled as Move
+    // rather than Copy.
+    move_tree(source, &target, sink, conflicts)?;
+    Ok(())
+}
+
+/// Move `source` onto `target` entry by entry, removing only what was actually
+/// moved. Returns `true` when `source` was completely moved and removed.
+fn move_tree(
+    source: &Path,
+    target: &Path,
+    sink: &mut dyn Sink,
+    conflicts: &mut Conflicts,
+) -> io::Result<bool> {
     if sink.cancelled() {
         return Err(cancelled_error());
     }
-    remove(source)
+    let metadata = source.symlink_metadata()?;
+
+    if metadata.is_dir() {
+        sink.item_started(&source.display().to_string());
+        fs::create_dir_all(target)?;
+        sink.item_done();
+        let mut all_moved = true;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let moved = move_tree(
+                &entry.path(),
+                &target.join(entry.file_name()),
+                sink,
+                conflicts,
+            )?;
+            all_moved &= moved;
+        }
+        if all_moved {
+            fs::remove_dir(source)?;
+        }
+        Ok(all_moved)
+    } else {
+        sink.item_started(&source.display().to_string());
+        match resolve_target(source, target, sink, conflicts)? {
+            Resolution::Skip => {
+                sink.item_skipped();
+                Ok(false)
+            }
+            Resolution::Cancel => Err(cancelled_error()),
+            Resolution::Overwrite => {
+                copy_file_as(source, target, sink, journal::Kind::Move)?;
+                fs::remove_file(source)?;
+                sink.item_done();
+                Ok(true)
+            }
+        }
+    }
 }
 
 fn delete(path: &Path, sink: &mut dyn Sink) -> io::Result<()> {
@@ -2953,6 +3035,62 @@ mod tests {
         let mut sink = TestSink::new();
         copy_file_by_bytes(&source, &dir.path().join("streamed.bin"), &mut sink).unwrap();
         check(&dir.path().join("streamed.bin"));
+    }
+
+    #[test]
+    fn moving_onto_an_existing_folder_keeps_skipped_files_and_journals_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src_dir");
+        let dst_parent = dir.path().join("dst");
+        let dst = dst_parent.join("src_dir");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("keep_me.txt"), "from source").unwrap();
+        fs::write(src.join("move_me.txt"), "moving").unwrap();
+        fs::write(dst.join("keep_me.txt"), "already at dst").unwrap();
+
+        struct SkipSink {
+            events: Vec<journal::Event>,
+            skipped: u64,
+        }
+        impl Sink for SkipSink {
+            fn item_started(&mut self, _: &str) {}
+            fn item_done(&mut self) {}
+            fn item_skipped(&mut self) {
+                self.skipped += 1;
+            }
+            fn bytes_copied(&mut self, _: u64) {}
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn conflict(&mut self, _: &Conflict) -> Answer {
+                Answer::Skip
+            }
+            fn happened(&mut self, event: journal::Event) {
+                self.events.push(event);
+            }
+        }
+
+        let mut sink = SkipSink {
+            events: Vec::new(),
+            skipped: 0,
+        };
+        let failures = execute(
+            &Operation::Move {
+                sources: vec![src.clone()],
+                destination: dst_parent.clone(),
+            },
+            &mut sink,
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(sink.skipped, 1);
+        // The skipped source file MUST still exist and dst must be untouched.
+        assert_eq!(fs::read_to_string(src.join("keep_me.txt")).unwrap(), "from source");
+        assert_eq!(fs::read_to_string(dst.join("keep_me.txt")).unwrap(), "already at dst");
+        // The non-conflicting file moved and was journaled as Move (not Copy).
+        assert!(!src.join("move_me.txt").exists());
+        assert_eq!(fs::read_to_string(dst.join("move_me.txt")).unwrap(), "moving");
+        assert!(sink.events.iter().all(|e| e.kind == journal::Kind::Move));
     }
 
     /// Not run by default: prints throughput so a change to the copy path

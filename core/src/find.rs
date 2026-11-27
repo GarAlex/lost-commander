@@ -214,8 +214,11 @@ pub fn walk(root: &Path, query: &Query, sink: &mut dyn Sink) {
             continue;
         }
         // Name matched and there is text to look for, so now it is worth
-        // opening. Doing it in this order is what keeps a content search over
-        // a big tree bearable: `*.rs` with text opens the Rust files only.
+        // opening. Skip non-regular files (FIFOs, sockets, devices) so open
+        // cannot block the worker thread forever.
+        if !metadata.is_file() {
+            continue;
+        }
         if let Ok(Some(found)) = search_file(&path, query) {
             if !hit(sink, &path, Some(found)) {
                 return;
@@ -263,6 +266,7 @@ impl Sink for SharedSink {
         guard.hits.push(hit);
         if guard.hits.len() >= MAX_HITS {
             guard.truncated = true;
+            self.cancel.store(true, Ordering::Relaxed);
             return false;
         }
         true

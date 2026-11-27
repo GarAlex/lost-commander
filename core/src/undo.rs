@@ -100,14 +100,11 @@ pub fn plan(records: &[Record]) -> Undoable {
         None => (vec![last], format!("{} {}", last.kind.label(), last.path)),
     };
 
-    match last.kind {
-        Kind::Delete => {
-            return Undoable::Refused {
-                what,
-                why: "deleted for good - there is nothing to bring back".into(),
-            };
-        }
-        _ => {}
+    if last.kind == Kind::Delete {
+        return Undoable::Refused {
+            what,
+            why: "deleted for good - there is nothing to bring back".into(),
+        };
     }
     if events.len() >= MAX_EVENTS_PER_GROUP {
         return Undoable::Refused {
@@ -330,8 +327,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("moved")).unwrap();
         std::fs::write(&now_at, "x").unwrap();
 
-        let mut records = Vec::new();
-        records.push(Record::Event(Event::new(Kind::Move, &was).to(&now_at)));
+        let records = vec![Record::Event(Event::new(Kind::Move, &was).to(&now_at))];
 
         let Undoable::Plan(the_plan) = plan(&records) else {
             panic!("a plan")

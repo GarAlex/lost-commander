@@ -727,6 +727,8 @@ pub struct GuiApp {
     pub launcher: open::Launcher,
     /// Which row the chooser's cursor is on.
     open_with_cursor: usize,
+    /// Private scratch dir for extracted archive members; removed on Drop.
+    member_cache_dir: Option<tempfile::TempDir>,
     /// When the directories on screen were last looked at.
     last_poll: std::time::Instant,
     /// The search in flight, if any.
@@ -858,6 +860,7 @@ impl GuiApp {
             bookmarks,
             bookmarks_path: None,
             recent_path: None,
+            member_cache_dir: None,
             session_path: None,
             job: None,
             status: String::from("Ready"),
@@ -4192,12 +4195,17 @@ impl GuiApp {
     }
 
     /// Where members are put when something outside this program has to read
-    /// one. Removed when the program exits, which is what makes it honest to
-    /// call it a cache rather than a place to work.
+    /// one. Private (`0o700`) and removed on drop, which is what makes it
+    /// honest to call it a cache rather than a place to work.
     fn member_cache(&mut self) -> std::io::Result<PathBuf> {
-        let dir = std::env::temp_dir().join(format!("lost-commander-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        Ok(dir)
+        if self.member_cache_dir.is_none() {
+            self.member_cache_dir = Some(
+                tempfile::Builder::new()
+                    .prefix("lost-commander-")
+                    .tempdir()?,
+            );
+        }
+        Ok(self.member_cache_dir.as_ref().unwrap().path().to_path_buf())
     }
 
     /// Pull one member out to a real file, so something that only understands
@@ -4213,7 +4221,14 @@ impl GuiApp {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "archive".to_string());
-        let into = cache.join(stem).join(member);
+        let safe_member = lost_commander_core::archive::normalise(member);
+        if safe_member.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "archive member has an empty path",
+            ));
+        }
+        let into = cache.join(stem).join(safe_member);
         if let Some(parent) = into.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -9901,7 +9916,7 @@ impl GuiApp {
             self.error("No account is being kept, so there is nothing to read back");
             return;
         };
-        let answer = journal.with_records(journal::Stream::Files, |records| undo::plan(records));
+        let answer = journal.with_records(journal::Stream::Files, undo::plan);
         match answer {
             Undoable::Nothing => self.info("Nothing to undo - the account is empty"),
             Undoable::Refused { what, why } => {
@@ -11257,8 +11272,14 @@ mod tests {
 
         let started = started.lock().unwrap();
         assert_eq!(started.len(), 1);
-        assert_eq!(started[0].program, "gedit");
-        assert_eq!(started[0].args, vec![target.display().to_string()]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(started[0].program, "open");
+            assert!(started[0].args.contains(&"gedit %U".to_string()));
+            assert!(started[0].args.contains(&target.display().to_string()));
+        } else {
+            assert_eq!(started[0].program, "gedit");
+            assert_eq!(started[0].args, vec![target.display().to_string()]);
+        }
     }
 
     #[test]
@@ -14034,9 +14055,17 @@ mod tests {
         app.left.current_mut().enter();
         assert_eq!(app.left.current().inside.as_ref().unwrap().at, "docs");
 
+        app.show_right = true;
         app.active = Side::Left;
         app.left.current_mut().mark_all();
         app.extract_to_other();
+        let Some(Dialog::CopyTo {
+            destination, job, ..
+        }) = app.dialog.take()
+        else {
+            panic!("expected destination prompt for extraction");
+        };
+        assert!(app.send_to(job, &destination));
         finish_the_job(&mut app);
 
         assert_eq!(

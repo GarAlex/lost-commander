@@ -133,7 +133,12 @@ pub mod plain {
     /// Only the graphical front-end's tests ask for one.
     pub fn hookable() -> Option<String> {
         // The three the hook knows how to write a startup file for.
-        found(&["bash", "zsh", "fish"])
+        // Prefer zsh on macOS: `/bin/bash` there is Apple's 3.2 (no `PS0`).
+        if cfg!(target_os = "macos") {
+            found(&["zsh", "bash", "fish"])
+        } else {
+            found(&["bash", "zsh", "fish"])
+        }
     }
 
     /// Where the first of `names` is, or `None` if this machine has none.
@@ -999,10 +1004,18 @@ mod tests {
         let mut session = PtySession::spawn(program, work, 24, 100).expect("a shell");
         assert!(session.journals(), "{program} should have been hooked");
         // The first prompt means the startup files have finished.
-        assert!(
-            wait_for(&session, "$", 20) || wait_for(&session, "#", 20),
-            "no prompt from {program}"
-        );
+        // bash/sh end with `$`/`#`; macOS zsh defaults to `%`.
+        let prompt_deadline = Instant::now() + Duration::from_secs(20);
+        let mut prompted = false;
+        while Instant::now() < prompt_deadline {
+            let screen = session.visible_text();
+            if screen.contains('$') || screen.contains('#') || screen.contains('%') {
+                prompted = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(prompted, "no prompt from {program}");
 
         let mut type_it = |bytes: &[u8], pause: u64| {
             session.write(bytes);
@@ -1072,6 +1085,21 @@ mod tests {
             eprintln!("no bash on this machine - skipped");
             return;
         };
+        // `PS0` was added in bash 4.4; macOS's `/bin/bash` is 3.2.
+        let version = std::process::Command::new(&bash)
+            .args(["-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let mut nums = version
+            .split_whitespace()
+            .filter_map(|n| n.parse::<u32>().ok());
+        let (major, minor) = (nums.next().unwrap_or(0), nums.next().unwrap_or(0));
+        if (major, minor) < (4, 4) {
+            eprintln!("bash {major}.{minor} lacks PS0 (needs 4.4+) - skipped");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ran = what_it_says_it_ran(&bash, dir.path());
         let lines: Vec<&str> = ran.iter().map(|r| r.line.as_str()).collect();
@@ -1205,11 +1233,11 @@ mod tests {
             return;
         };
         let home = tempfile::tempdir().unwrap();
-        std::fs::write(
-            home.path().join(".bashrc"),
-            "export RCMD_TEST_MARKER=from-the-users-bashrc\n",
-        )
-        .unwrap();
+        // Linux spawns `-i` (reads `.bashrc`); macOS spawns `-l -i` (reads
+        // `.bash_profile`). Write both so the test checks whichever this OS uses.
+        let marker = "export RCMD_TEST_MARKER=from-the-users-bashrc\n";
+        std::fs::write(home.path().join(".bashrc"), marker).unwrap();
+        std::fs::write(home.path().join(".bash_profile"), marker).unwrap();
 
         let previous = std::env::var("HOME").ok();
         // SAFETY: single-threaded at this point in the test, and put back

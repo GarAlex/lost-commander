@@ -292,12 +292,6 @@ fn run_shell_line(
 ///
 /// The terminal has to be handed back *first*. A process stopped while the
 /// screen is in raw mode on the alternate buffer leaves the shell with a
-/// terminal it cannot type into - which is the failure this is written to
-/// avoid, and is worse than not supporting Ctrl-Z at all.
-///
-/// `SIGTSTP` rather than `SIGSTOP`: the first is the one a shell knows how to
-/// resume with `fg`, and the one it prints a job number for.
-
 /// Ctrl-Z: give the terminal back and stop, until the shell resumes us.
 ///
 /// The terminal has to be handed back *first*. A process stopped while the

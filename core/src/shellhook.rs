@@ -574,7 +574,7 @@ fn first_word(line: &str) -> &str {
 /// takes its temporary files with it.
 #[derive(Debug)]
 pub struct Installed {
-    dir: PathBuf,
+    dir: tempfile::TempDir,
     /// Extra arguments the shell needs to read what was prepared.
     pub args: Vec<String>,
     /// Environment the shell needs, on top of what it inherits.
@@ -587,13 +587,7 @@ pub struct Installed {
 
 impl Installed {
     pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-}
-
-impl Drop for Installed {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        self.dir.path()
     }
 }
 
@@ -621,8 +615,9 @@ pub fn install(program: &str, login: bool) -> std::io::Result<Option<Installed>>
         return Ok(None);
     }
     let nonce = nonce();
-    let dir = std::env::temp_dir().join(format!("lost-commander-{nonce}"));
-    std::fs::create_dir_all(&dir)?;
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("lost-commander-{nonce}-"))
+        .tempdir()?;
 
     let installed = match family {
         Family::Bash => install_bash(dir, &nonce, login)?,
@@ -634,8 +629,8 @@ pub fn install(program: &str, login: bool) -> std::io::Result<Option<Installed>>
     Ok(Some(installed))
 }
 
-fn install_bash(dir: PathBuf, nonce: &str, login: bool) -> std::io::Result<Installed> {
-    let rc = dir.join("rc.bash");
+fn install_bash(dir: tempfile::TempDir, nonce: &str, login: bool) -> std::io::Result<Installed> {
+    let rc = dir.path().join("rc.bash");
     std::fs::write(&rc, bash_script(nonce))?;
     Ok(Installed {
         args: vec!["--rcfile".to_string(), rc.display().to_string()],
@@ -732,31 +727,32 @@ fi
     )
 }
 
-fn install_zsh(dir: PathBuf, nonce: &str) -> std::io::Result<Installed> {
+fn install_zsh(dir: tempfile::TempDir, nonce: &str) -> std::io::Result<Installed> {
     // zsh reads every one of its startup files from $ZDOTDIR, so pointing it
     // here means providing all of them and passing each one on to the file it
     // displaced. The original directory travels in RCMD_ZDOTDIR, and .zshrc
     // hands ZDOTDIR back at the end so that .zlogin - and anything that reads
     // ZDOTDIR later - sees the real one.
     std::fs::write(
-        dir.join(".zshenv"),
+        dir.path().join(".zshenv"),
         "RCMD_ZDOTDIR=${RCMD_ZDOTDIR:-$HOME}\n\
          [[ -f $RCMD_ZDOTDIR/.zshenv ]] && source $RCMD_ZDOTDIR/.zshenv\n",
     )?;
     std::fs::write(
-        dir.join(".zprofile"),
+        dir.path().join(".zprofile"),
         "RCMD_ZDOTDIR=${RCMD_ZDOTDIR:-$HOME}\n\
          [[ -f $RCMD_ZDOTDIR/.zprofile ]] && source $RCMD_ZDOTDIR/.zprofile\n",
     )?;
-    std::fs::write(dir.join(".zshrc"), zsh_script(nonce))?;
+    std::fs::write(dir.path().join(".zshrc"), zsh_script(nonce))?;
 
     let original = std::env::var("ZDOTDIR").unwrap_or_default();
+    let zdotdir = dir.path().display().to_string();
     Ok(Installed {
         args: Vec::new(),
         without: Vec::new(),
         env: vec![
             ("RCMD_ZDOTDIR".to_string(), original),
-            ("ZDOTDIR".to_string(), dir.display().to_string()),
+            ("ZDOTDIR".to_string(), zdotdir),
         ],
         nonce: nonce.to_string(),
         dir,
@@ -799,10 +795,10 @@ ZDOTDIR=$RCMD_ZDOTDIR
     )
 }
 
-fn install_fish(dir: PathBuf, nonce: &str) -> std::io::Result<Installed> {
+fn install_fish(dir: tempfile::TempDir, nonce: &str) -> std::io::Result<Installed> {
     // fish reads vendor_conf.d out of every entry in XDG_DATA_DIRS, which is
     // the one way in that does not touch the user's own config directory.
-    let conf = dir.join("fish").join("vendor_conf.d");
+    let conf = dir.path().join("fish").join("vendor_conf.d");
     std::fs::create_dir_all(&conf)?;
     std::fs::write(conf.join("lost-commander.fish"), fish_script(nonce))?;
 
@@ -810,20 +806,18 @@ fn install_fish(dir: PathBuf, nonce: &str) -> std::io::Result<Installed> {
         .ok()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
+    let data_dir = format!("{}:{existing}", dir.path().display());
     Ok(Installed {
         args: Vec::new(),
         without: Vec::new(),
-        env: vec![(
-            "XDG_DATA_DIRS".to_string(),
-            format!("{}:{existing}", dir.display()),
-        )],
+        env: vec![("XDG_DATA_DIRS".to_string(), data_dir)],
         nonce: nonce.to_string(),
         dir,
     })
 }
 
-fn install_powershell(dir: PathBuf, nonce: &str) -> std::io::Result<Installed> {
-    let profile = dir.join("lostc-profile.ps1");
+fn install_powershell(dir: tempfile::TempDir, nonce: &str) -> std::io::Result<Installed> {
+    let profile = dir.path().join("lostc-profile.ps1");
     std::fs::write(&profile, powershell_script(nonce))?;
     Ok(Installed {
         // -NoExit keeps the shell after the file runs, which is the whole

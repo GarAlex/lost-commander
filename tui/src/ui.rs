@@ -2525,7 +2525,7 @@ fn draw_shell(frame: &mut Frame, area: Rect, app: &App) {
 /// `#rrggbb` as a terminal colour.
 fn colour_of(hex: &str) -> Option<Color> {
     let hex = hex.strip_prefix('#')?;
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
     let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();

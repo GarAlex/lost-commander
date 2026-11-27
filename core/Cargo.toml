@@ -37,6 +37,7 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+tempfile.workspace = true
 # Free space on a disk, which needs `statvfs` on Unix and
 # `GetDiskFreeSpaceEx` on Windows. The one platform-API dependency here, and
 # it earns it: how much room is left is the first thing anybody wants of a
@@ -74,9 +75,6 @@ bzip2-rs = "0.1"
 sevenz-rust2 = "0.7"
 # LHA/LZH, which is on the list of old formats worth reading.
 delharc = "0.6"
-
-[dev-dependencies]
-tempfile.workspace = true
 
 # For one statfs call: asking whether a directory is an autofs trigger
 # without reading it, because the read is what wakes automountd and hangs

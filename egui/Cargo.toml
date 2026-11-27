@@ -40,9 +40,9 @@ toml = "0.9.6"
 # same colour type; the journal stamps a recording with the local time.
 vt100 = "0.16.2"
 chrono.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 # The same crate again, with the shell-locating test helpers switched on. A
 # dev-dependency, so nothing in a real build turns it on.
 lost-commander-core = { workspace = true, features = ["testing"] }

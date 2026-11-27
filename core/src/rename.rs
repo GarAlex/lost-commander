@@ -390,10 +390,14 @@ pub fn replace_all(text: &str, find: &str, replace: &str, case_sensitive: bool) 
     // the case they had.
     let hay = text.to_lowercase();
     let needle = find.to_lowercase();
-    // Lowercasing can change a string's length (SS -> ss is the famous one),
-    // and an offset into a copy of a different length is not an offset into
-    // this one. Where that happens, take the plain path and match exactly.
-    if hay.len() != text.len() {
+    // Lowercasing can change a character's UTF-8 byte length (e.g. `İ` or `K`),
+    // even when total byte length happens to match. Only slice the original by
+    // lowered byte offsets when every character keeps its byte width.
+    if hay.len() != text.len()
+        || !text
+            .chars()
+            .all(|c| c.len_utf8() == c.to_lowercase().map(char::len_utf8).sum::<usize>())
+    {
         return text.replace(find, replace);
     }
     let mut out = String::with_capacity(text.len());
@@ -1210,5 +1214,14 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replace_all_handles_mixed_width_unicode_without_panicking() {
+        // Kelvin sign (3 bytes -> 'k' 1 byte) + two 'İ' (2 bytes -> 3 bytes each)
+        // keeps the same total byte length (8 bytes) while shifting boundaries.
+        let tricky = "\u{212A}x\u{0130}\u{0130}";
+        let out = replace_all(tricky, "k", "K", false);
+        assert_eq!(out, tricky);
     }
 }

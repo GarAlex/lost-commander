@@ -61,25 +61,26 @@ pub fn trash_info(original: &Path, deleted_at: &str) -> String {
 
 /// The inverse of [`url_encode`], for reading a trashinfo back.
 pub fn url_decode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let mut out = Vec::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         if c != '%' {
-            out.push(c);
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
             continue;
         }
         let pair: String = chars.by_ref().take(2).collect();
         match u8::from_str_radix(&pair, 16) {
-            Ok(byte) => out.push(byte as char),
+            Ok(byte) if pair.len() == 2 => out.push(byte),
             // Not an escape after all: kept as written, because a name with
             // a stray percent in it is still a name.
-            Err(_) => {
-                out.push('%');
-                out.push_str(&pair);
+            _ => {
+                out.push(b'%');
+                out.extend_from_slice(pair.as_bytes());
             }
         }
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// One thing in the trash: what it was, where it came from, and when.
@@ -132,8 +133,24 @@ pub fn list_at(trash_dir: &Path) -> Vec<TrashedItem> {
 /// exists now would turn a restore into an overwrite nobody asked for. The
 /// parent directories are remade if they have gone - the file's home coming
 /// back with it is what "restore" means.
+fn validate_token(token: &str) -> io::Result<()> {
+    if token.is_empty()
+        || token == "."
+        || token == ".."
+        || token.contains('/')
+        || token.contains('\\')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid trash item token",
+        ));
+    }
+    Ok(())
+}
+
 pub fn restore_at(trash_dir: &Path, item: &TrashedItem) -> io::Result<()> {
-    if item.original.exists() {
+    validate_token(&item.token)?;
+    if item.original.symlink_metadata().is_ok() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "something else is where it came from",
@@ -153,6 +170,7 @@ pub fn restore_at(trash_dir: &Path, item: &TrashedItem) -> io::Result<()> {
 
 /// Remove one thing from the trash for good.
 pub fn purge_at(trash_dir: &Path, item: &TrashedItem) -> io::Result<()> {
+    validate_token(&item.token)?;
     let path = trash_dir.join("files").join(&item.token);
     if path.is_dir() {
         std::fs::remove_dir_all(&path)?;
@@ -197,8 +215,10 @@ pub fn parse_bin_listing(stdout: &str) -> Vec<TrashedItem> {
                 return None;
             }
             let name = original
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
+                .to_string_lossy()
+                .rsplit(['\\', '/'])
+                .find(|part| !part.is_empty())
+                .map(str::to_string)
                 .unwrap_or_else(|| token.clone());
             Some(TrashedItem {
                 name,
@@ -655,7 +675,26 @@ pub fn trash_batch(paths: &[PathBuf]) -> Vec<io::Result<()>> {
     if matches!(platform, Platform::MacOs) {
         return paths
             .iter()
-            .map(|path| run_and_wait(&macos_command(std::slice::from_ref(path))))
+            .map(|path| {
+                // Finder's AppleScript refuses a nonexistent path with a
+                // cryptic `-10010` error that never names the file; check
+                // existence first and include the path on any other failure.
+                if let Err(e) = path.symlink_metadata() {
+                    return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display())));
+                }
+                run_and_wait(&macos_command(std::slice::from_ref(path))).map_err(|e| {
+                    let msg = e.to_string();
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy())
+                        .unwrap_or_default();
+                    if !name.is_empty() && msg.contains(name.as_ref()) {
+                        e
+                    } else {
+                        io::Error::new(e.kind(), format!("{}: {msg}", path.display()))
+                    }
+                })
+            })
             .collect();
     }
 
@@ -825,6 +864,22 @@ mod reading_tests {
         );
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].name, "a.txt");
+    }
+
+    #[test]
+    fn url_decode_preserves_utf8_and_tokens_reject_traversal() {
+        let encoded = url_encode("/home/user/café naïve.txt");
+        assert_eq!(url_decode(&encoded), "/home/user/café naïve.txt");
+
+        let dir = tempfile::tempdir().unwrap();
+        let bad = TrashedItem {
+            name: "escape".into(),
+            original: dir.path().join("dest.txt"),
+            deleted_at: String::new(),
+            token: "../outside".into(),
+        };
+        assert!(restore_at(dir.path(), &bad).is_err());
+        assert!(purge_at(dir.path(), &bad).is_err());
     }
 }
 
