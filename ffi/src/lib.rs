@@ -2380,25 +2380,44 @@ struct JournalPage {
 /// generation that never moved. Everything in this ABI that touches the
 /// account goes through here, so a job's records are in the memory the next
 /// `rcmd_history` reads, and `rcmd_journal_generation` moves when they land.
-/// The held handle is rebuilt when `RCMD_JOURNAL_DIR` changes, which is what
-/// the tests do to stay out of the real account.
+///
+/// One per directory, and every one kept. A program has one directory and
+/// so one handle; the tests have several at once, each test its own, and
+/// the single slot this used to be was rebuilt every time two of them took
+/// turns - a fresh handle with a generation starting over, under a test
+/// that was in the middle of checking the generation had moved.
 fn account() -> Option<journal::Journal> {
-    static HELD: std::sync::OnceLock<std::sync::Mutex<Option<(PathBuf, journal::Journal)>>> =
-        std::sync::OnceLock::new();
+    static HELD: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, journal::Journal>>,
+    > = std::sync::OnceLock::new();
     let dir = journal_dir()?;
-    let cell = HELD.get_or_init(|| std::sync::Mutex::new(None));
-    let mut slot = cell.lock().ok()?;
-    if let Some((held, book)) = slot.as_ref() {
-        if *held == dir {
-            return Some(book.clone());
-        }
-    }
-    let book = journal::Journal::at(dir.clone(), journal::Keep::default());
-    *slot = Some((dir, book.clone()));
-    Some(book)
+    let cell = HELD.get_or_init(Default::default);
+    let mut held = cell.lock().ok()?;
+    let book = held
+        .entry(dir)
+        .or_insert_with_key(|dir| journal::Journal::at(dir.clone(), journal::Keep::default()));
+    Some(book.clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The account of the test running on this thread, when it has asked
+    /// for one of its own.
+    ///
+    /// Not the environment variable, which is the whole process's: the
+    /// harness runs tests side by side, and a test that pointed the variable
+    /// at its own folder pointed every other test there too. So a job
+    /// another test had running was written into this one's account, and
+    /// "undo the last thing done" found a stranger's copy - one run in ten.
+    static JOURNAL_FOR_THIS_THREAD: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn journal_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = JOURNAL_FOR_THIS_THREAD.with(|dir| dir.borrow().clone()) {
+        return Some(dir);
+    }
     match std::env::var_os("RCMD_JOURNAL_DIR") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
         // In a test build the real directory is not a fallback, it is a bug.
@@ -6317,7 +6336,7 @@ mod tests {
     #[test]
     fn history_comes_back_here_first_and_narrows() {
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("RCMD_JOURNAL_DIR", dir.path());
+        journal_of_my_own(dir.path());
         let book = journal::Journal::at(dir.path(), journal::Keep::default());
         let here = dir.path().join("project");
         book.record(journal::Event::new(journal::Kind::Command, &here).note("cargo test -p core"));
@@ -6350,7 +6369,7 @@ mod tests {
     #[test]
     fn the_generation_moves_when_this_process_writes() {
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("RCMD_JOURNAL_DIR", dir.path());
+        journal_of_my_own(dir.path());
         let before = reply_of(rcmd_journal_generation())["generation"]
             .as_u64()
             .expect("a number");
@@ -6370,7 +6389,7 @@ mod tests {
     #[test]
     fn folder_history_says_what_happened_here() {
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("RCMD_JOURNAL_DIR", dir.path());
+        journal_of_my_own(dir.path());
         let here = dir.path().join("docs");
         let book = journal::Journal::at(dir.path(), journal::Keep::default());
         book.record(
@@ -6451,7 +6470,7 @@ mod tests {
     #[test]
     fn an_undo_plan_crosses_whole_and_comes_back_to_be_applied() {
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("RCMD_JOURNAL_DIR", dir.path());
+        journal_of_my_own(dir.path());
         let was = dir.path().join("a.txt");
         let now_at = dir.path().join("moved.txt");
         std::fs::write(&now_at, "x").unwrap();
@@ -6568,9 +6587,20 @@ mod tests {
         assert_eq!(reply["line"], "cd '/mnt/c/src/x'");
     }
 
-    /// Put the shared journal back somewhere harmless for whatever test the
-    /// harness runs next on this thread.
+    /// An account for this test alone, wherever it says.
+    ///
+    /// Seen by what the test calls on its own thread, which is every entry
+    /// point these tests read an account back through. A job's worker runs
+    /// on another thread and writes to the shared harmless one, as before.
+    fn journal_of_my_own(dir: &Path) {
+        journal_somewhere_harmless();
+        JOURNAL_FOR_THIS_THREAD.with(|mine| *mine.borrow_mut() = Some(dir.to_path_buf()));
+    }
+
+    /// Back to the shared, harmless account, for whatever the harness runs
+    /// next on this thread.
     fn journal_somewhere_harmless_again() {
+        JOURNAL_FOR_THIS_THREAD.with(|mine| *mine.borrow_mut() = None);
         let dir = std::env::temp_dir().join("rcmd-ffi-test-journal");
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("RCMD_JOURNAL_DIR", &dir);
@@ -6947,7 +6977,7 @@ mod tests {
         let book = tempfile::tempdir().unwrap();
         // Never the reader's own account: these tests write records, and a
         // test that polluted it would be a test that lied to its user.
-        std::env::set_var("RCMD_JOURNAL_DIR", book.path());
+        journal_of_my_own(book.path());
 
         let shell = c("");
         let where_ = c(&dir.path().display().to_string());
@@ -6985,7 +7015,7 @@ mod tests {
         assert_eq!(line["took_ms"], 1234);
 
         unsafe { rcmd_term_free(term) };
-        std::env::remove_var("RCMD_JOURNAL_DIR");
+        journal_somewhere_harmless_again();
     }
 
     #[test]
