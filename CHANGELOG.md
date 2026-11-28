@@ -7,7 +7,25 @@ Notable changes, newest first. Versions follow [semantic versioning]; until
 
 ## Unreleased
 
+## 0.1.6 — 2026-11-27
+
+0.1.5 was tagged and never published: its two Linux builds stopped at a test
+that had always failed there and had never been run there. Everything listed
+under 0.1.5 below arrives with this release.
+
 ### Fixed
+
+- **Windows: `%TEMP%\x` typed as a path goes where Windows would take it.**
+  It was read as a folder named `%TEMP%` under wherever the pane was, and
+  reported as not found. `%NAME%` is expanded there as `$NAME` already was;
+  a name that is not set is left as typed, so a folder really called `%x%`
+  stays reachable, and `~\` means home as `~/` does.
+
+- **Focus mode is remembered across front-ends.** The setting has been in
+  `settings.toml` since 0.1.4 and did not cross the C ABI, so a native
+  front-end kept a copy of its own and the same reader found one window
+  remembered and the other not. `rcmd_settings_read` and
+  `rcmd_settings_save` now carry `focus_mode`.
 
 - **Linux: deleting a file that is no longer there says which file.** The
   trash tried the home trash, took the failure for "another filesystem", and

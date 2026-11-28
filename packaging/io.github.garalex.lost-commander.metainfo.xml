@@ -73,6 +73,11 @@
   </supports>
 
   <releases>
+    <release version="0.1.6" date="2026-11-27">
+      <description>
+        <p>Everything prepared for 0.1.5, which was not published, and three fixes more: a file that is no longer there is named when it cannot be deleted, focus mode is remembered across front-ends, and on Windows a path written with %TEMP% goes where Windows would take it.</p>
+      </description>
+    </release>
     <release version="0.1.5" date="2026-11-27">
       <description>
         <p>Move/archive/shell safety fixes, Myers diff memory bounds, FFI error handling, and packaging/CI updates.</p>

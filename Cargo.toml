@@ -26,7 +26,7 @@ members = ["core", "tui", "egui", "ffi"]
 # Everything the crates share, so a version is stated once and cannot drift
 # between the front-ends.
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 rust-version = "1.86"
 license = "MPL-2.0"
@@ -36,7 +36,7 @@ repository = "https://github.com/GarAlex/lost-commander"
 # The version is not optional: a path dependency without one cannot be
 # published, because whoever installs from crates.io has no `core/` directory
 # to point at. Bump both together.
-lost-commander-core = { path = "core", version = "0.1.5" }
+lost-commander-core = { path = "core", version = "0.1.6" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
