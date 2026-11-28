@@ -748,6 +748,20 @@ pub fn trash(path: &Path) -> io::Result<()> {
 /// trash there is a directory with a written record beside each file, and
 /// there is no system call that owns it.
 fn trash_locally(path: &Path) -> io::Result<()> {
+    // Every failure here says which file it is about. One path of a batch
+    // can fail while the rest go, and "No such file or directory" under a
+    // list of forty names is a complaint about none of them.
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+
+    // A path that is not there fails here, as itself. Left to the moves
+    // below it failed twice: the home trash could not take it, which reads
+    // as "another filesystem", so a trash was attempted at the top of the
+    // volume - and what was reported was that attempt's failure, "permission
+    // denied", about a directory nobody had asked to make. As root it was
+    // worse than a wrong message: the attempt worked, and a missing file
+    // left an empty `.Trash-0` at the top of the disk.
+    path.symlink_metadata().map_err(named)?;
+
     let stamp = now_stamp();
     let home = home_trash().ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "no trash directory for this user")
@@ -759,8 +773,10 @@ fn trash_locally(path: &Path) -> io::Result<()> {
         Ok(_) => Ok(()),
         Err(_) => {
             let top = top_dir(path);
-            let volume = volume_trash(&top)?;
-            move_into_trash(path, &volume, Some(&top), &stamp).map(|_| ())
+            let volume = volume_trash(&top).map_err(named)?;
+            move_into_trash(path, &volume, Some(&top), &stamp)
+                .map(|_| ())
+                .map_err(named)
         }
     }
 }
@@ -943,6 +959,30 @@ mod tests {
         assert!(
             complaint.contains("was-never-here"),
             "the complaint should say which file: {complaint}"
+        );
+    }
+
+    #[test]
+    fn the_local_trash_names_a_file_that_is_not_there_and_makes_nothing() {
+        // The Linux route, called directly so it is checked on every
+        // platform: nothing else here reaches it except on Linux, which is
+        // how it came to fail there for as long as nobody ran the tests
+        // there. A missing path never gets as far as a trash directory, so
+        // this touches nothing but the temporary folder.
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("was-never-here.txt");
+
+        let complaint = trash_locally(&missing).unwrap_err();
+
+        assert_eq!(complaint.kind(), io::ErrorKind::NotFound);
+        assert!(
+            complaint.to_string().contains("was-never-here"),
+            "the complaint should say which file: {complaint}"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "and nothing was made beside it"
         );
     }
 

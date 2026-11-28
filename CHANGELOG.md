@@ -7,6 +7,17 @@ Notable changes, newest first. Versions follow [semantic versioning]; until
 
 ## Unreleased
 
+### Fixed
+
+- **Linux: deleting a file that is no longer there says which file.** The
+  trash tried the home trash, took the failure for "another filesystem", and
+  tried to make one at the top of the volume - so the complaint was
+  `Permission denied` about a directory nobody had asked for, and as root a
+  missing file left an empty `.Trash-0` at the top of the disk. It now fails
+  at once, as not found, with the path; every other failure of the Linux
+  trash names its file as well. This is the test that had CI and the 0.1.5
+  release build failing on Linux since tests were first run there.
+
 ## 0.1.5 — 2026-11-27
 
 ### Fixed
